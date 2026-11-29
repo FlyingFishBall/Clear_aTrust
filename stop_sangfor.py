@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 # Licensed under the MIT License. Copyright (c) 2026 FlyingFishBall
 """
-深信服/Sangfor/aTrust 一键清理脚本  v1.4
+深信服/Sangfor/aTrust 一键清理脚本  v1.5
 功能：检测安装 → 弹出卸载 → 停服 → 杀进程 → 删驱动 → 清注册表（含工作空间虚拟盘）
-      → 清浏览器策略 → 扫残留（含 DriverStore） → 清除
+      → 清浏览器策略 → 扫残留（含 DriverStore 与已知残留精确路径） → 清除
 需以管理员身份运行
 """
 import subprocess
@@ -760,6 +760,99 @@ STALE_FIREWALL_PROGRAMS = [
     r'C:\Program Files (x86)\Sangfor\SSL\SangforServiceClient\SangforServiceClient.exe',
 ]
 
+# ---- 新版 aTrust 的已知残留（精确路径，来源 Issue #3 / @temp66）----
+#
+# 这几个位置不在常规搜索根（Program Files / ProgramData / temp）覆盖范围内，
+# 因此单独按【精确路径】处理。
+#
+# 安全边界（重要）：
+#   · 只删下面列出的【单个文件】，绝不删除其父目录
+#     —— C:\Windows\.soft 是多款国产软件共用的配置目录，本机在没有 aTrust 的
+#        情况下该目录依然存在，整目录删除会连带破坏其它软件配置。
+#   · 库文件只按 SangforVpn 前缀匹配，绝不碰系统自带的 libeay32.dll /
+#     ssleay32.dll（标准 OpenSSL，误删会导致大量程序无法启动）。
+KNOWN_RESIDUE_FILES = [
+    r'%SystemRoot%\.soft\.permanent\aTrustUuid.conf',
+]
+
+# System32 / SysWOW64 根目录下以此前缀开头的 .dll
+KNOWN_RESIDUE_LIB_PREFIXES = [
+    'SangforVpn',
+]
+
+# 直接位于 C:\Users\<用户名>\ 下的已知残留目录名
+KNOWN_RESIDUE_USER_DIRS = [
+    'sangfor',
+]
+
+# 文件扫描时跳过的路径片段（小写比较）。
+# 这两个是"最近使用记录"，里面出现 aTrust/深信服 字样只是因为用户打开过相关
+# 文档，不属于程序残留；误删只会让用户的最近文件列表少几条。
+SCAN_EXCLUDE_SUBSTRINGS = (
+    r'\microsoft\office\recent',
+    r'\microsoft\windows\recent',
+)
+
+
+def scan_known_residue(sysroot=None, users_root=None):
+    """扫描新版 aTrust 的已知残留（精确路径，来源 Issue #3 / @temp66）。
+
+    与 5a-5d 的宽泛扫描不同，这里只认【精确文件】与【精确目录名】：
+      · KNOWN_RESIDUE_FILES        —— 精确到具体文件，父目录一律不动
+      · KNOWN_RESIDUE_LIB_PREFIXES —— 仅匹配 SysWOW64/System32 根下 .dll 的固定前缀
+      · KNOWN_RESIDUE_USER_DIRS    —— 仅匹配 C:\\Users\\<用户名>\\ 下的固定目录名
+
+    sysroot / users_root 可注入，便于用临时目录做单元测试。
+    返回发现的路径列表（只读，不删除）。
+    """
+    if sysroot is None:
+        sysroot = os.environ.get('SystemRoot', r'C:\Windows')
+    if users_root is None:
+        users_root = os.path.join(os.environ.get('SystemDrive', 'C:') + os.sep, 'Users')
+
+    found = []
+
+    # 1) 精确文件
+    for pattern in KNOWN_RESIDUE_FILES:
+        p = os.path.expandvars(pattern.replace('%SystemRoot%', sysroot))
+        if os.path.isfile(p):
+            found.append(p)
+            print(f"  发现文件（已知残留）: {p}")
+
+    # 2) 系统目录根下的 SangforVpn* 库文件（不碰系统自带 OpenSSL）
+    for sub in ('SysWOW64', 'System32'):
+        d = os.path.join(sysroot, sub)
+        if not os.path.isdir(d):
+            continue
+        try:
+            for name in os.listdir(d):
+                if not name.lower().endswith('.dll'):
+                    continue
+                if any(name.lower().startswith(pre.lower())
+                       for pre in KNOWN_RESIDUE_LIB_PREFIXES):
+                    fp = os.path.join(d, name)
+                    found.append(fp)
+                    print(f"  发现库文件（已知残留）: {fp}")
+        except PermissionError:
+            continue
+
+    # 3) 用户目录下的 sangfor 子目录（只认固定目录名，不递归枚举）
+    if os.path.isdir(users_root):
+        try:
+            for uname in os.listdir(users_root):
+                profile = os.path.join(users_root, uname)
+                if not os.path.isdir(profile):
+                    continue
+                for sub in KNOWN_RESIDUE_USER_DIRS:
+                    d = os.path.join(profile, sub)
+                    if os.path.isdir(d):
+                        found.append(d)
+                        print(f"  发现目录（已知残留）: {d}")
+        except PermissionError:
+            pass
+
+    return found
+
 
 def scan_all():
     """动态扫描所有残留，返回分类列表"""
@@ -842,6 +935,10 @@ def scan_all():
                 if depth > 3:
                     dirnames.clear()
                     continue
+                # 跳过"最近使用记录"目录（见 SCAN_EXCLUDE_SUBSTRINGS 注释）
+                if any(sub in dirpath.lower() for sub in SCAN_EXCLUDE_SUBSTRINGS):
+                    dirnames.clear()
+                    continue
                 for name in filenames + dirnames:
                     if KW.search(name):
                         fp = os.path.join(dirpath, name)
@@ -852,6 +949,9 @@ def scan_all():
                         print(f"  发现文件: {fp}")
         except PermissionError:
             continue
+
+    # --- 5e. 新版 aTrust 已知残留（精确路径，来源 Issue #3）---
+    results['files'].extend(scan_known_residue())
 
     # 去重
     results['files'] = list(set(results['files']))

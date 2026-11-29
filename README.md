@@ -1,6 +1,6 @@
 # 深信服 / aTrust 卸载残留一键清理脚本
 
-> 当前版本：v1.4
+> 当前版本：v1.5
 
 批处理与 Python 组合脚本，深度清理深信服 aTrust 客户端在本机留下的残留，并修复残留文件导致的异常（包括但不限于未被完整卸载的残留进程、托盘无法退出的幽灵图标、浏览器中的无用策略、注册表残留、卸载残留文件等）。支持在清理前自动检测已安装程序并引导官方卸载。本脚本主要针对 aTrust，对 Sangfor / EasyConnect 部分重叠组件同样有效。
 
@@ -21,7 +21,7 @@
 | 3 | 清理内核驱动 | WinDivert、SdpVnic、aTrustXtun、SangforPWEx、SfRemoveCallback |
 | 4 | 清理注册表 | Sangfor/Ingress 安装配置、事件日志、Services 子键残留、**工作空间虚拟盘映射** |
 | 5 | 清理浏览器组策略 | 解除由 aTrust 导致的 Chrome/Edge「您的浏览器由所属组织管理」（仅删深信服特征项，不碰企业策略） |
-| 6 | 全盘扫描残留 | 服务、驱动文件、DriverStore 驱动包、程序目录 |
+| 6 | 全盘扫描残留 | 服务、驱动文件、DriverStore 驱动包、程序目录、**已知残留精确路径** |
 | 7 | 清除所有扫描到的残留 | 含标记重启后删除处理，并清理指向已删除 SangforServiceClient 的防火墙规则 |
 
 ### 第 4 步详情：注册表清理
@@ -75,6 +75,23 @@ Windows 自带的设备名条目（`AUX`、`CON`、`NUL`、`PRN`、`PIPE` 等）
 
 执行后，`chrome://policy` 与 `edge://policy` 中残留的深信服策略项消失，浏览器恢复自主管理。**只要有一个必要的备份失败，本步就会整体跳过**，避免出现删了却无法恢复的情况。
 
+### 第 6 步详情：已知残留精确路径（v1.5 新增）
+
+新版 aTrust 会把少量文件放到常规搜索目录之外，脚本按**精确路径**单独处理（来源：[Issue #3](https://github.com/FlyingFishBall/Clear_aTrust/issues/3)，感谢 @temp66）：
+
+| 路径 | 说明 |
+| --- | --- |
+| `C:\Windows\.soft\.permanent\aTrustUuid.conf` | 设备 UUID 配置 |
+| `C:\Windows\SysWOW64\SangforVpn*.dll` | VPN 组件带的 OpenSSL 库（如 `SangforVpnLibeay32.dll`） |
+| `C:\Windows\System32\SangforVpn*.dll` | 同上（64 位） |
+| `C:\Users\<用户名>\sangfor\` | 用户级残留目录 |
+
+**安全边界**（这几条是硬约束）：
+
+- 只删上述**具体文件**，**绝不删除父目录**。`C:\Windows\.soft` 是多款国产软件共用的配置位置，整目录删除会连带破坏其它软件配置（已实测：未安装 aTrust 的机器上该目录依然存在）。
+- 库文件**只按 `SangforVpn` 前缀匹配**，不会碰系统自带的 `libeay32.dll` / `ssleay32.dll`（标准 OpenSSL，误删会导致大量程序无法启动）。
+- 扫描会跳过「最近使用记录」目录（`Office\Recent`、`Windows\Recent`）。这些位置出现 aTrust / 深信服 字样，通常只是因为用户打开过相关文档，不属于程序残留。
+
 ## 使用方法
 
 0. 从 [Releases](https://github.com/FlyingFishBall/Clear_aTrust/releases) 下载最新版 `Source code (zip)`，解压到任意文件夹
@@ -106,6 +123,7 @@ Windows 自带的设备名条目（`AUX`、`CON`、`NUL`、`PRN`、`PIPE` 等）
 
 | 版本 | 更新内容 |
 | --- | --- |
+| v1.5（2026-11-29） | **新增**：按精确路径清理新版 aTrust 的四处已知残留（`aTrustUuid.conf`、`System32`/`SysWOW64` 下的 `SangforVpn*.dll`、用户目录 `sangfor\`）。**修复**：文件扫描会误把「最近使用记录」里的文档快捷方式当成残留（如打开过的深信服白皮书 `.lnk`），现跳过 `Office\Recent` 与 `Windows\Recent` 目录。 |
 | v1.4（2026-09-28） | **修复**：① 第 0 步清理孤立卸载项时，注册表路径漏写 `HKLM`/`HKCU` 根键前缀，导致删除命令必定失败；且未校验返回值，无论成败都提示"已清除"。现改为优先用注册表 API 直接删除，并在失败时如实报错。② 第 5 步原先整键删除浏览器策略，会连带删掉企业 IT 下发的合规策略；现改为先备份、只自动清除深信服特征项，其余列清单交用户确认，并把覆盖范围补全到 HKCU 与 32 位注册表视图。**新增**：清理 aTrust 工作空间遗留在 `DOS Devices` 下的持久化虚拟盘映射（对应"卸载后重启仍出现 M:/N: 假盘"的问题） |
 | v1.3（2026-09-11） | 补充 SangforSP/SangforPWEx/SfRemoveCallback 服务与驱动、SangforHelperTool 残留目录及 SangforServiceClient 防火墙规则清理（感谢 @ljy-studio 贡献） |
 | v1.2（2026-08-28） | 优化无 Python 环境时的下载逻辑：移除自动下载安装，改为提供清华源/官方源直链（Python 3.13.2）并打开浏览器，引导手动安装 |
